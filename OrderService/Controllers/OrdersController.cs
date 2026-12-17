@@ -1,5 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
 using OrderService.Data;
+using OrderService.Hubs;
 using OrderService.Models;
 
 namespace OrderService.Controllers;
@@ -9,8 +11,13 @@ namespace OrderService.Controllers;
 public class OrdersController : ControllerBase
 {
     private readonly OrderDbContext _db;
+    private readonly IHubContext<OrderHub> _hubContext;
 
-    public OrdersController(OrderDbContext db) => _db = db;
+    public OrdersController(OrderDbContext db, IHubContext<OrderHub> hubContext)
+    {
+        _db = db;
+        _hubContext = hubContext;
+    }
 
     public record CreateOrderRequest(int ProductId, int Quantity);
 
@@ -27,6 +34,9 @@ public class OrdersController : ControllerBase
 
         _db.Orders.Add(order);
         await _db.SaveChangesAsync();
+
+        // Gửi thông báo real-time qua SignalR
+        await _hubContext.Clients.All.SendAsync("OrderUpdated", order);
 
         return CreatedAtAction(nameof(GetOrderById), new { id = order.Id }, order);
     }

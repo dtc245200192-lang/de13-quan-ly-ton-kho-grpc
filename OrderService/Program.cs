@@ -1,9 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using OrderService.Data;
+using OrderService.Hubs;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
+builder.Services.AddSignalR();
 builder.Services.AddDbContext<OrderDbContext>(options =>
     options.UseSqlite("Data Source=orders.db"));
 
@@ -16,4 +18,6 @@ using (var scope = app.Services.CreateScope())
 }
 
 app.MapControllers();
+app.MapHub<OrderHub>("/hubs/orders");
+
 app.Run("http://localhost:5000");
