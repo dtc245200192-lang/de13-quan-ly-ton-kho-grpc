@@ -1,3 +1,4 @@
+using InventoryService.Grpc;
 using Microsoft.EntityFrameworkCore;
 using OrderService.Data;
 using OrderService.Hubs;
@@ -8,6 +9,12 @@ builder.Services.AddControllers();
 builder.Services.AddSignalR();
 builder.Services.AddDbContext<OrderDbContext>(options =>
     options.UseSqlite("Data Source=orders.db"));
+
+// Kết nối gRPC Client tới InventoryService (cổng 5001)
+builder.Services.AddGrpcClient<InventoryGrpc.InventoryGrpcClient>(options =>
+{
+    options.Address = new Uri("http://localhost:5001");
+});
 
 var app = builder.Build();
 

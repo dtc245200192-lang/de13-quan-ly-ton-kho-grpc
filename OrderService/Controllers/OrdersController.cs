@@ -1,3 +1,4 @@
+using InventoryService.Grpc;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using OrderService.Data;
@@ -12,11 +13,16 @@ public class OrdersController : ControllerBase
 {
     private readonly OrderDbContext _db;
     private readonly IHubContext<OrderHub> _hubContext;
+    private readonly InventoryGrpc.InventoryGrpcClient _inventoryClient;
 
-    public OrdersController(OrderDbContext db, IHubContext<OrderHub> hubContext)
+    public OrdersController(
+        OrderDbContext db,
+        IHubContext<OrderHub> hubContext,
+        InventoryGrpc.InventoryGrpcClient inventoryClient)
     {
         _db = db;
         _hubContext = hubContext;
+        _inventoryClient = inventoryClient;
     }
 
     public record CreateOrderRequest(int ProductId, int Quantity);
@@ -29,13 +35,31 @@ public class OrdersController : ControllerBase
             ProductId = request.ProductId,
             Quantity = request.Quantity,
             Status = "PENDING",
-            Message = "Đã tạo đơn hàng (chưa kết nối InventoryService qua gRPC)."
+            Message = "Đang kiểm tra tồn kho..."
         };
 
         _db.Orders.Add(order);
         await _db.SaveChangesAsync();
 
-        // Gửi thông báo real-time qua SignalR
+        try
+        {
+            // Gọi gRPC sang InventoryService
+            var grpcResponse = await _inventoryClient.CheckAndReserveAsync(new ReserveRequest
+            {
+                ProductId = request.ProductId,
+                Quantity = request.Quantity
+            });
+
+            order.Status = grpcResponse.Success ? "ACCEPTED" : "REJECTED";
+            order.Message = grpcResponse.Message;
+        }
+        catch (Exception ex)
+        {
+            order.Status = "REJECTED";
+            order.Message = $"Lỗi kết nối InventoryService: {ex.Message}";
+        }
+
+        await _db.SaveChangesAsync();
         await _hubContext.Clients.All.SendAsync("OrderUpdated", order);
 
         return CreatedAtAction(nameof(GetOrderById), new { id = order.Id }, order);
