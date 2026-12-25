@@ -1,9 +1,9 @@
-using InventoryService.Grpc;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.SignalR;
 using OrderService.Data;
 using OrderService.Hubs;
 using OrderService.Models;
+using OrderService.Services;
 
 namespace OrderService.Controllers;
 
@@ -13,16 +13,16 @@ public class OrdersController : ControllerBase
 {
     private readonly OrderDbContext _db;
     private readonly IHubContext<OrderHub> _hubContext;
-    private readonly InventoryGrpc.InventoryGrpcClient _inventoryClient;
+    private readonly RabbitMqProducer _rabbitMqProducer;
 
     public OrdersController(
         OrderDbContext db,
         IHubContext<OrderHub> hubContext,
-        InventoryGrpc.InventoryGrpcClient inventoryClient)
+        RabbitMqProducer rabbitMqProducer)
     {
         _db = db;
         _hubContext = hubContext;
-        _inventoryClient = inventoryClient;
+        _rabbitMqProducer = rabbitMqProducer;
     }
 
     public record CreateOrderRequest(int ProductId, int Quantity);
@@ -35,34 +35,23 @@ public class OrdersController : ControllerBase
             ProductId = request.ProductId,
             Quantity = request.Quantity,
             Status = "PENDING",
-            Message = "Đang kiểm tra tồn kho..."
+            Message = "Đơn hàng đã được đẩy vào hàng đợi RabbitMQ, đang chờ xử lý..."
         };
 
         _db.Orders.Add(order);
         await _db.SaveChangesAsync();
 
-        try
-        {
-            // Gọi gRPC sang InventoryService
-            var grpcResponse = await _inventoryClient.CheckAndReserveAsync(new ReserveRequest
-            {
-                ProductId = request.ProductId,
-                Quantity = request.Quantity
-            });
-
-            order.Status = grpcResponse.Success ? "ACCEPTED" : "REJECTED";
-            order.Message = grpcResponse.Message;
-        }
-        catch (Exception ex)
-        {
-            order.Status = "REJECTED";
-            order.Message = $"Lỗi kết nối InventoryService: {ex.Message}";
-        }
-
-        await _db.SaveChangesAsync();
         await _hubContext.Clients.All.SendAsync("OrderUpdated", order);
 
-        return CreatedAtAction(nameof(GetOrderById), new { id = order.Id }, order);
+        // Gửi message bất đồng bộ sang RabbitMQ
+        await _rabbitMqProducer.PublishOrderAsync(new
+        {
+            OrderId = order.Id,
+            ProductId = order.ProductId,
+            Quantity = order.Quantity
+        });
+
+        return AcceptedAtAction(nameof(GetOrderById), new { id = order.Id }, order);
     }
 
     [HttpGet("{id:int}")]
