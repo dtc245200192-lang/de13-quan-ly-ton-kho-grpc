@@ -25,19 +25,15 @@ public class OrderConsumerWorker : BackgroundService
         var connection = await factory.CreateConnectionAsync(stoppingToken);
         var channel = await connection.CreateChannelAsync(cancellationToken: stoppingToken);
 
-        await channel.QueueDeclareAsync(
-            queue: "order_created_queue",
-            durable: true,
-            exclusive: false,
-            autoDelete: false,
-            arguments: null,
-            cancellationToken: stoppingToken);
+        await channel.QueueDeclareAsync("order_created_queue", durable: true, exclusive: false, autoDelete: false, arguments: null, cancellationToken: stoppingToken);
+
+        // Khai báo Fanout Exchange cho mô hình Pub-Sub (Bài 7)
+        await channel.ExchangeDeclareAsync("order_events", type: ExchangeType.Fanout, durable: true, cancellationToken: stoppingToken);
 
         var consumer = new AsyncEventingBasicConsumer(channel);
         consumer.ReceivedAsync += async (_, ea) =>
         {
-            var body = ea.Body.ToArray();
-            var json = Encoding.UTF8.GetString(body);
+            var json = Encoding.UTF8.GetString(ea.Body.ToArray());
             var msg = JsonSerializer.Deserialize<OrderMessage>(json);
 
             if (msg != null)
@@ -46,30 +42,37 @@ public class OrderConsumerWorker : BackgroundService
                 var db = scope.ServiceProvider.GetRequiredService<InventoryDbContext>();
                 var product = await db.Products.FindAsync(new object[] { msg.ProductId }, stoppingToken);
 
+                string status;
+                string message;
+
                 if (product != null && product.Quantity >= msg.Quantity)
                 {
                     product.Quantity -= msg.Quantity;
                     await db.SaveChangesAsync(stoppingToken);
-                    _logger.LogInformation("[RabbitMQ] Đơn #{OrderId}: Đã trừ {Qty} '{Name}'. Tồn kho còn lại: {Left}",
-                        msg.OrderId, msg.Quantity, product.Name, product.Quantity);
+                    status = "ACCEPTED";
+                    message = $"Đã giữ {msg.Quantity} '{product.Name}'. Tồn kho còn lại: {product.Quantity}.";
+                    _logger.LogInformation("[Pub-Sub] Đơn #{OrderId}: {Message}", msg.OrderId, message);
                 }
                 else
                 {
-                    _logger.LogWarning("[RabbitMQ] Đơn #{OrderId}: Không đủ hàng hoặc không tìm thấy sản phẩm #{ProductId}",
-                        msg.OrderId, msg.ProductId);
+                    status = "REJECTED";
+                    message = product == null
+                        ? $"Không tìm thấy sản phẩm #{msg.ProductId}."
+                        : $"Không đủ hàng! Tồn kho hiện tại của '{product.Name}' chỉ còn {product.Quantity}.";
+                    _logger.LogWarning("[Pub-Sub] Đơn #{OrderId}: {Message}", msg.OrderId, message);
                 }
+
+                // Publish sự kiện kết quả tới tất cả subscribers (Pub-Sub)
+                var resultJson = JsonSerializer.Serialize(new { OrderId = msg.OrderId, Status = status, Message = message });
+                var resultBody = Encoding.UTF8.GetBytes(resultJson);
+                await channel.BasicPublishAsync(exchange: "order_events", routingKey: string.Empty, body: resultBody, cancellationToken: stoppingToken);
             }
 
             await channel.BasicAckAsync(ea.DeliveryTag, multiple: false, cancellationToken: stoppingToken);
         };
 
-        await channel.BasicConsumeAsync(
-            queue: "order_created_queue",
-            autoAck: false,
-            consumer: consumer,
-            cancellationToken: stoppingToken);
-
-        _logger.LogInformation("OrderConsumerWorker đã khởi động và đang lắng nghe hàng đợi 'order_created_queue'...");
+        await channel.BasicConsumeAsync("order_created_queue", autoAck: false, consumer: consumer, cancellationToken: stoppingToken);
+        _logger.LogInformation("OrderConsumerWorker đã khởi động (Queue: order_created_queue | Exchange: order_events)...");
 
         await Task.Delay(Timeout.Infinite, stoppingToken);
     }
